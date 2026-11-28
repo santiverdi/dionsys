@@ -27,6 +27,10 @@ import { promosVigentes, type Promo } from '../../src/lib/promos'
 //   - Etapa 2: si la estadía tiene noches dentro y fuera del rango de la
 //     anticipada, el texto dice en qué noches aplica ("cruza de enero a
 //     febrero": "…en las noches hasta el 31/01"). Los montos no cambiaron.
+//   - Seña + resto en efectivo (28/11/2026): sin promo y con seña, el mensaje
+//     ya no ofrece el efectivo sobre el total sino seña del 30% de lista por
+//     transferencia + resto con el % de efectivo solo sobre el resto. Solo
+//     cambió el texto del mensaje: los montos de la referencia son los mismos.
 //
 // Etapa 2: cada caso se cotiza DOS veces, con la anticipada vieja (como
 // cotizaba la app) y con la lista de promos migrada ('dionsys_promos'), y las

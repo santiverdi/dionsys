@@ -93,6 +93,32 @@ export function desdeAnticipadaVieja(a: PromoAnticipada): PromoAnticipadaConfig 
   }
 }
 
+/** El camino inverso: la promo de la lista con la forma de 'dionsys_promo_anticipada'. */
+export function haciaAnticipadaVieja(p: PromoAnticipadaConfig): PromoAnticipada {
+  return {
+    activo: p.activa, nombre: p.nombre, porcentaje: p.porcentaje, desde: p.desde, hasta: p.hasta,
+    diasAnticipacion: p.diasAnticipacion, texto: p.texto, validez: p.validez,
+  }
+}
+
+/**
+ * Si al guardar la lista la anticipada vieja (id 'anticipada') cambió de
+ * activa a pausada (o la borraron) o al revés, el valor a guardar en
+ * 'dionsys_promo_anticipada' para que el registro viejo diga lo mismo; null si
+ * no hay nada que tocar.
+ */
+export function anticipadaViejaAlGuardar(
+  antes: readonly Promo[], despues: readonly Promo[], viejaActiva: boolean,
+): PromoAnticipada | null {
+  const esVieja = (p: Promo): p is PromoAnticipadaConfig => p.id === 'anticipada' && p.tipo === 'anticipada'
+  const nueva = despues.find(esVieja)
+  const previa = antes.find(esVieja)
+  const base = nueva ?? previa
+  if (!base) return null
+  const activa = nueva?.activa ?? false
+  return activa === viejaActiva ? null : haciaAnticipadaVieja({ ...base, activa })
+}
+
 // ── Validación ──────────────────────────────────────────────────────────────
 
 const esFecha = (s: unknown): s is string => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s)

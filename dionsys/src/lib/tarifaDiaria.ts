@@ -329,6 +329,47 @@ export function cotizarEstadia(
   }
 }
 
+// ── Seña + resto en efectivo ────────────────────────────────────────────────
+// Sin promo, el huésped puede pagar la seña por transferencia y el resto en
+// efectivo al llegar. La seña es el % del total de LISTA; el descuento por
+// efectivo vale SOLO sobre el resto (la seña ya se pagó por transferencia).
+// c.efectivo (descuento sobre toda la estadía) no cambia: lo usa la caja.
+
+export interface SenaYResto {
+  porcentaje: number      // fracción de seña (0.3)
+  sena: number            // seña por transferencia
+  resto: number           // lo que queda por pagar al llegar
+  restoEfectivo: number   // el resto pagado en efectivo, con el descuento
+  descuento: number       // fracción de descuento del alojamiento sobre el resto (0.1)
+  soloAlojamiento: boolean  // hay agregados y no tienen descuento en efectivo
+}
+
+/**
+ * La opción seña + resto en efectivo, o null si la estadía no pide seña o el
+ * efectivo no tiene descuento. `extra`: agregados de pensión (lista y efectivo).
+ */
+export function senaYResto(
+  c: Pick<Cotizacion, 'total' | 'conDescuento' | 'efectivo' | 'sena'>,
+  extra: { lista: number; efectivo: number } = { lista: 0, efectivo: 0 },
+): SenaYResto | null {
+  if (!(c.sena > 0)) return null
+  const lista = c.total + extra.lista
+  const base = c.conDescuento + extra.lista   // lo que se cobra por transferencia
+  const efectivo = c.efectivo + extra.efectivo
+  if (!(base > 0) || efectivo >= base) return null
+  const sena = Math.round(lista * c.sena)
+  const resto = base - sena
+  // El descuento por efectivo de cada noche (y de los agregados que lo admiten),
+  // solo sobre la parte que queda después de la seña.
+  const restoEfectivo = Math.round(resto - (base - efectivo) * (1 - c.sena))
+  if (!(resto > 0) || restoEfectivo >= resto) return null
+  return {
+    porcentaje: c.sena, sena, resto, restoEfectivo,
+    descuento: c.conDescuento > 0 ? 1 - c.efectivo / c.conDescuento : 0,
+    soloAlojamiento: extra.lista > 0 && extra.efectivo >= extra.lista,
+  }
+}
+
 // ── Cuadre de un cobro de caja contra el tarifario de la landing ────────────
 
 const EPS = 1           // los precios publicados son redondos: el cobro debe dar exacto
@@ -339,10 +380,12 @@ function sumarDias(fecha: string, n: number): string {
 }
 
 export interface CuadreWeb {
-  tipo: 'lista' | 'efectivo' | 'promo'
+  /** 'resto_efectivo': el resto después de la seña, pagado en efectivo con su descuento. */
+  tipo: 'lista' | 'efectivo' | 'promo' | 'resto_efectivo'
   noches: number
   llegada: string
   promo?: TipoPromo   // solo con tipo 'promo'
+  sena?: number       // solo con tipo 'resto_efectivo': la seña que se pagó aparte
 }
 
 /**
@@ -353,7 +396,8 @@ export interface CuadreWeb {
  * acá entran los vie/sáb más caros, los findes largos con recargo, el tope por
  * persona y el descuento por efectivo noche a noche.
  * 'lista' gana si cuadra con ambos; después 'promo' (la promo de temporada,
- * que vale con cualquier medio de pago) y por último 'efectivo'.
+ * que vale con cualquier medio de pago), después 'efectivo' y por último
+ * 'resto_efectivo' (el resto después de la seña, en efectivo; ver senaYResto).
  * undefined = no cuadra con ninguna ventana.
  *
  * Se prueban las dos versiones del cálculo: con las tarifas especiales pactadas
@@ -389,6 +433,7 @@ export function cuadraConTarifarioPublico(
 
   let efectivoMatch: CuadreWeb | undefined
   let promoMatch: CuadreWeb | undefined
+  let restoMatch: CuadreWeb | undefined
   for (const lista of listas) {
     for (const [a, b] of ventanas) {
       const c = cotizarEstadia(a, b, plazas, t, lista)
@@ -403,7 +448,12 @@ export function cuadraConTarifarioPublico(
       if (!efectivoMatch && Math.abs(total - c.efectivo) <= EPS) {
         efectivoMatch = { tipo: 'efectivo', noches: c.noches, llegada: a }
       }
+      // Seña por transferencia + resto en efectivo: solo sin promo (no se suman).
+      const sr = !restoMatch && !c.promo ? senaYResto(c) : null
+      if (sr && Math.abs(total - sr.restoEfectivo) <= EPS) {
+        restoMatch = { tipo: 'resto_efectivo', noches: c.noches, llegada: a, sena: sr.sena }
+      }
     }
   }
-  return promoMatch ?? efectivoMatch
+  return promoMatch ?? efectivoMatch ?? restoMatch
 }

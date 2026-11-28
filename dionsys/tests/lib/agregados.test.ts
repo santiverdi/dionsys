@@ -39,14 +39,18 @@ describe('agregados en la cotización', () => {
     }])
     expect(mensaje).toContain([
       '🏦 Transferencia: *$480.000*',
-      '💵 En efectivo: *$432.000*',
       '',
       '🍽️ Media pensión (cena con bebida): 2 personas × 3 noches → *$150.000*',
-      '💰 Total con media pensión: *$630.000* por transferencia · *$582.000* pagando en efectivo',
+      '💰 Total con media pensión: *$630.000* (transferencia)',
       '💳 Sin interés con Banco Provincia: 4 cuotas de $157.500 o 6 cuotas de $105.000',
     ].join('\n'))
-    // Seña sobre alojamiento + agregado: 30% de $630.000.
-    expect(mensaje).toContain('Para reservar se abona una seña del 30% ($189.000).')
+    // Seña sobre alojamiento + agregado (30% de $630.000); el 10% de efectivo
+    // solo sobre el alojamiento del resto: 441.000 − 48.000 × 0,7.
+    expect(mensaje).toContain([
+      'Seña 30%: $189.000 por transferencia para confirmar.',
+      'Resto a abonar al llegar: $441.000.',
+      'Si el resto lo pagás en efectivo tiene 10% de descuento en el alojamiento: te queda en $407.400.',
+    ].join('\n'))
   })
 
   it('sin agregados elegidos el mensaje es el de siempre', () => {
@@ -57,7 +61,7 @@ describe('agregados en la cotización', () => {
   it('dos agregados: una línea cada uno y el total con los dos', () => {
     const { mensaje } = cotizar('2027-01-10', '2027-01-13', 2, [MP, PC])
     expect(mensaje).toContain('🍽️ Pensión completa: 2 personas × 3 noches → *$270.000*')
-    expect(mensaje).toContain('💰 Total con media pensión y pensión completa: *$900.000* por transferencia · *$852.000* pagando en efectivo')
+    expect(mensaje).toContain('💰 Total con media pensión y pensión completa: *$900.000* (transferencia)')
   })
 
   it('promo y efectivo más barato que la promo: dos totales, "con la promo" y "pagando en efectivo"', () => {

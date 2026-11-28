@@ -122,10 +122,15 @@ describe('promo de temporada — cotizarEstadia', () => {
 })
 
 describe('promo de temporada — mensaje del conserje', () => {
-  it('sin promo, el mensaje sigue igual', () => {
+  it('sin promo: transferencia, y seña + resto con el efectivo solo sobre el resto', () => {
     const m = mensaje('2027-01-11', '2027-01-15')
     expect(m).toContain('🏦 Transferencia: *$640.000*')
-    expect(m).toContain('💵 En efectivo: *$576.000*')
+    expect(m).not.toContain('💵')   // el efectivo sobre el total ya no se ofrece
+    expect(m).toContain([
+      'Seña 30%: $192.000 por transferencia para confirmar.',
+      'Resto a abonar al llegar: $448.000.',
+      'Si el resto lo pagás en efectivo tiene 10% de descuento: te queda en $403.200.',
+    ].join('\n'))
     expect(m).not.toContain('🎁')
   })
 
