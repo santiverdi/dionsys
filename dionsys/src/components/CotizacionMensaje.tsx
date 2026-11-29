@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Check, Copy, MessageCircle } from 'lucide-react'
-import { diaSemana, PROMO_TEXTO, type Cotizacion } from '../lib/tarifaDiaria'
+import { diaSemana, PROMO_TEXTO, senaYResto, type Cotizacion } from '../lib/tarifaDiaria'
 import type { CotizacionAgregado } from '../lib/agregados'
 
 // Mensaje listo para mandarle al huésped con la cotización que el conserje
@@ -29,7 +29,11 @@ export function armarMensaje(
     '',
   ]
   const p = c.promo
-  let conEfectivo = false   // ¿se ofreció el efectivo como alternativa?
+  const listaAgregados = suma(agregados.map(a => a.lista))
+  // Sin promo: seña por transferencia + resto en efectivo con descuento SOLO
+  // sobre el resto (reemplaza al efectivo sobre el total). Con promo no se ofrece.
+  const sr = p ? null : senaYResto(c, { lista: listaAgregados, efectivo: suma(agregados.map(a => a.efectivo)) })
+  let conEfectivo = false   // ¿se ofreció el efectivo sobre el total como alternativa?
   if (p?.tipo === 'anticipada' || p?.tipo === 'ultimo_momento') {
     // Lista tachada (formato de WhatsApp) → total con la promo de %. El efectivo
     // se muestra aparte solo si sale todavía más barato; nunca se suman.
@@ -51,7 +55,7 @@ export function armarMensaje(
     // Transferencia = precio común (con el descuento que vale con cualquier medio, si hay).
     const conDesc = c.conDescuento < c.total ? ` (${Math.round(c.descGeneral * 100)}% off sobre ${money(c.total)})` : ''
     l.push(`🏦 Transferencia: *${money(c.conDescuento)}*${conDesc}`)
-    conEfectivo = c.efectivo < c.conDescuento
+    conEfectivo = !sr && c.efectivo < c.conDescuento
     if (conEfectivo) l.push(`💵 En efectivo: *${money(c.efectivo)}*`)
   }
   if (agregados.length) {
@@ -73,14 +77,20 @@ export function armarMensaje(
       l.push(`💰 Total con ${nombres}: *${money(total)}* (${p ? 'transferencia o efectivo' : 'transferencia'})`)
     }
   }
-  const listaAgregados = suma(agregados.map(a => a.lista))
   // Las cuotas son con tarjeta: precio de lista, sin promo.
   if (cuotas.length) {
     const op = cuotas.map(n => `${n} cuotas de ${money(Math.round((c.total + listaAgregados) / n))}`).join(' o ')
     l.push(`💳 Sin interés con Banco Provincia: ${op}`)
   }
   if (c.minNoches > 1) l.push('', `ℹ️ Para esas fechas la estadía mínima es de ${c.minNoches} noches.`)
-  if (c.sena > 0) {
+  if (sr) {
+    l.push(
+      '',
+      `Seña ${Math.round(sr.porcentaje * 100)}%: ${money(sr.sena)} por transferencia para confirmar.`,
+      `Resto a abonar al llegar: ${money(sr.resto)}.`,
+      `Si el resto lo pagás en efectivo tiene ${Math.round(sr.descuento * 100)}% de descuento${sr.soloAlojamiento ? ' en el alojamiento' : ''}: te queda en ${money(sr.restoEfectivo)}.`,
+    )
+  } else if (c.sena > 0) {
     // Con promo, la seña sale del total que efectivamente se cobra (con agregados).
     const base = p ? p.total + suma(agregados.map(a => a.conPromo)) : c.total + listaAgregados
     l.push('', `Para reservar se abona una seña del ${Math.round(c.sena * 100)}% (${money(Math.round(base * c.sena))}).`)

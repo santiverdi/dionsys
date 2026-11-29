@@ -3,7 +3,7 @@ import { Check, ChevronLeft, ChevronRight, Eraser, Pencil } from 'lucide-react'
 import { expandirRango, fetchTarifarioPublicado, type TarifarioPublico } from '../lib/landing'
 import {
   KEY_PROMO_ANTICIPADA, cotizarEstadia, diaSemana, estadiaMinimaDe, hoyBuenosAires, infoDia, leerPromoAnticipada,
-  textoMinimo, validarPromoAnticipada, type PromoAnticipada,
+  senaYResto, textoMinimo, validarPromoAnticipada, type PromoAnticipada,
 } from '../lib/tarifaDiaria'
 import {
   KEY_AJUSTES_TARIFA, KEY_ESTADIAS_MINIMAS, especialesConAjustes, leerAjustes, leerEstadiasMinimas,
@@ -159,6 +159,7 @@ export default function TarifasCalendario({ onBack }: { onBack: () => void }) {
     ? cotizarEstadia(llegada, fin, pax, tarifario, especiales, estadias, { promos, hoy: hoyBuenosAires() })
     : null
   const cortaParaMinimo = !!cotizacion && cotizacion.noches < cotizacion.minNoches
+  const restoEfectivo = cotizacion && !cotizacion.promo ? senaYResto(cotizacion) : null
 
   function diaDeEvento(e: React.PointerEvent): string | null {
     const el = (e.target as Element).closest?.('[data-fecha]')
@@ -444,7 +445,14 @@ export default function TarifasCalendario({ onBack }: { onBack: () => void }) {
                         {Math.round(cotizacion.descGeneral * 100)}% con cualquier medio de pago)
                       </p>
                     )}
-                    {cotizacion.efectivo < cotizacion.conDescuento && (
+                    {/* Sin promo y con seña: el efectivo vale solo sobre el resto (igual que el mensaje). */}
+                    {restoEfectivo && (
+                      <p className="text-sm text-emerald-700 font-medium">
+                        Resto {money(restoEfectivo.resto)} → {money(restoEfectivo.restoEfectivo)} en efectivo
+                        ({Math.round(restoEfectivo.descuento * 100)}% off sobre el resto)
+                      </p>
+                    )}
+                    {!restoEfectivo && cotizacion.efectivo < cotizacion.conDescuento && (
                       <p className="text-sm text-emerald-700 font-medium">
                         {money(cotizacion.efectivo)} en efectivo
                         {cotizacion.n20 > 0 && cotizacion.n10 === 0 ? ' (20% off)' : cotizacion.n10 > 0 && cotizacion.n20 === 0 ? ' (10% off)' : ''}

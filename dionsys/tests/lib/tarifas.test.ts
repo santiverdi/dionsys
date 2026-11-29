@@ -303,3 +303,23 @@ describe('getTarifaFlags · la tarifa que DionSys tenía marcada al cobrar', () 
     expect(soloTarifa(caja, [mkParte(2)], TARIFAS_PACTADAS, TARIFARIO_WEB, versiones)).toHaveLength(1)
   })
 })
+
+describe('getTarifaFlags: resto en efectivo después de la seña', () => {
+  // Navidad 24 al 27/12, 2 personas: lista $360.000, seña 30% = $108.000.
+  // Resto $252.000; con el 10% de efectivo solo sobre el resto: $226.800.
+  it('el resto pagado en efectivo con el 10% sobre el resto es válido (queda como info)', () => {
+    const caja = cajaDic([movDic({ reserva: '500', habitacion: '101', efectivo: 226_800, total: 226_800 })])
+    const flags = getTarifaFlags(caja, [mkParte(2)], TARIFAS_PACTADAS, TARIFARIO_WEB)
+    expect(flags.filter(f => f.level !== 'info')).toEqual([])
+    const info = flags.find(f => f.mensaje.includes('resto de la estadía'))
+    expect(info?.mensaje).toMatch(/seña de \$\s?108\.000/)
+  })
+
+  it('el mismo monto cobrado con tarjeta no vale: se marca', () => {
+    const caja = cajaDic([movDic({ reserva: '500', habitacion: '101', tarjetas: 226_800, total: 226_800 })])
+    const flags = soloTarifa(caja, [mkParte(2)], TARIFAS_PACTADAS, TARIFARIO_WEB)
+    expect(flags).toHaveLength(1)
+    expect(flags[0].level).toBe('warn')
+    expect(flags[0].mensaje).toContain('resto en efectivo')
+  })
+})

@@ -3,9 +3,9 @@ import { Copy, Info, Pause, Pencil, Play, Plus, Tag, Trash2 } from 'lucide-react
 import { useAuth } from '../context/AuthContext'
 import { useEsDuenoTarifasEstado, guardarTarifa } from '../lib/permisosTarifa'
 import { useDatosTarifas } from '../lib/useDatosTarifas'
-import { cotizarEstadia, hoyBuenosAires } from '../lib/tarifaDiaria'
+import { KEY_PROMO_ANTICIPADA, cotizarEstadia, hoyBuenosAires } from '../lib/tarifaDiaria'
 import { KEY_AJUSTES_TARIFA, especialesConAjustes, type AjustesTarifa } from '../lib/tarifasEspeciales'
-import { KEY_PROMOS, type Promo, type TipoPromoConfig } from '../lib/promos'
+import { KEY_PROMOS, anticipadaViejaAlGuardar, type Promo, type TipoPromoConfig } from '../lib/promos'
 import { avisosAlGuardarAjustes, peorDescuento } from '../lib/proteccionesTarifa'
 import {
   NOMBRE_TIPO, aplicarEfectivo, costoPromo, dm, duplicarPromo, ejemplosVistaPrevia, fechasEntre, nuevaPromo, pct,
@@ -80,8 +80,15 @@ export default function Promos() {
     }
     if (!(await confirmar(avisos))) return
     const r = await guardarTarifa(employee, KEY_PROMOS, nueva, { motivo: avisos.length ? `${motivo} (con avisos)` : motivo })
-    setEstado(r.error ? { tipo: 'error', msg: r.error } : { tipo: 'ok', msg: 'Guardado.' })
-    if (!r.error) setEditando(null)
+    if (r.error) return setEstado({ tipo: 'error', msg: r.error })
+    // La reserva anticipada vieja: su registro propio queda igual que en la lista.
+    const vieja = anticipadaViejaAlGuardar(d.promos, nueva, d.anticipadaVieja !== null)
+    if (vieja) {
+      const r2 = await guardarTarifa(employee, KEY_PROMO_ANTICIPADA, vieja, { motivo })
+      if (r2.error) return setEstado({ tipo: 'error', msg: `Las promos se guardaron, pero no el registro de la reserva anticipada: ${r2.error}` })
+    }
+    setEstado({ tipo: 'ok', msg: 'Guardado.' })
+    setEditando(null)
   }
 
   const reemplazar = (p: Promo) => d.promos.map(x => (x.id === p.id ? p : x))

@@ -67,6 +67,19 @@ const NI_ANTES = ' Tampoco es ninguna tarifa que DionSys haya tenido marcada ant
  * Un cobro con la promo de temporada no es un error de tarifa: queda como info
  * (tipo 'promo', no cuenta como imperfección) para que administración lo vea.
  */
+/**
+ * El resto de la estadía pagado en efectivo, con la seña por transferencia
+ * aparte: es válido. Queda como info para que administración vea la seña.
+ */
+function flagRestoEfectivo(quien: string, total: number, web: CuadreWeb): CajaFlag {
+  return {
+    level: 'info',
+    tipo: 'tarifa',
+    mensaje: `${quien}: cobro de ${fmt(total)} en efectivo = resto de la estadía con el descuento por efectivo; `
+      + `la seña de ${fmt(web.sena ?? 0)} va por transferencia aparte (${web.noches} noches desde el ${diaMes(web.llegada)}).`,
+  }
+}
+
 function flagPromo(quien: string, total: number, web: CuadreWeb): CajaFlag {
   const promo = web.promo ? PROMO_TEXTO[web.promo] : 'promo de temporada'
   return {
@@ -223,7 +236,7 @@ function cuadreConDionsys(
   total: number, plazas: number, fechaCobro: string, tarifario: TarifarioPublico,
   pagoEfectivo: boolean, llegadas: string[], versiones?: VersionAjustes[] | null,
 ): CuadreHistorico {
-  const acepta = (w: CuadreWeb | undefined) => !!w && (w.tipo !== 'efectivo' || pagoEfectivo)
+  const acepta = (w: CuadreWeb | undefined) => !!w && ((w.tipo !== 'efectivo' && w.tipo !== 'resto_efectivo') || pagoEfectivo)
   const candidatas = versiones?.length ? versionesAlCobrar(fechaCobro, versiones) : []
   if (!candidatas.length) {
     const web = cuadraConTarifarioPublico(total, plazas, fechaCobro, tarifario, undefined, llegadas)
@@ -257,7 +270,8 @@ const fechaHoraCorta = (iso: string | null) => (iso
 function flagTarifaAnterior(quien: string, total: number, web: CuadreWeb, v: VersionAjustes): CajaFlag {
   const con = web.tipo === 'promo' && web.promo
     ? ` (${PROMO_TEXTO[web.promo]})`
-    : web.tipo === 'efectivo' ? ' (precio de efectivo)' : ''
+    : web.tipo === 'efectivo' ? ' (precio de efectivo)'
+      : web.tipo === 'resto_efectivo' ? ` (resto en efectivo, con seña de ${fmt(web.sena ?? 0)} aparte)` : ''
   return {
     level: 'info',
     tipo: 'tarifa',
@@ -323,13 +337,14 @@ export function getTarifaFlags(
       if (aceptado && web) {
         if (anterior) flags.push(flagTarifaAnterior(quienWeb, m.total, web, anterior))
         else if (web.tipo === 'promo') flags.push(flagPromo(quienWeb, m.total, web))
+        else if (web.tipo === 'resto_efectivo') flags.push(flagRestoEfectivo(quienWeb, m.total, web))
         continue
       }
       flags.push({
         level: 'warn',
         tipo: 'tarifa',
         mensaje: web
-          ? `${quienWeb}: cobro de ${fmt(m.total)} al precio de efectivo de la página de reservas, pero no se pagó en efectivo.`
+          ? `${quienWeb}: cobro de ${fmt(m.total)} ${web.tipo === 'resto_efectivo' ? 'como resto en efectivo (después de la seña)' : 'al precio de efectivo'} de la página de reservas, pero no se pagó en efectivo.`
           : `${quienWeb}: cobro de ${fmt(m.total)} no cuadra con el tarifario de la página de reservas para ninguna estadía que empiece o termine ese día (no hay tarifa pactada cargada para la fecha).${versiones?.length ? NI_ANTES : ''}`,
       })
       continue
@@ -364,6 +379,7 @@ export function getTarifaFlags(
           + `${m.reserva ? ` · reserva ${m.reserva}` : ''} (${plazas} pax)`
         if (anterior) flags.push(flagTarifaAnterior(quienWeb, m.total, web, anterior))
         else if (web.tipo === 'promo') flags.push(flagPromo(quienWeb, m.total, web))
+        else if (web.tipo === 'resto_efectivo') flags.push(flagRestoEfectivo(quienWeb, m.total, web))
         continue
       }
     }
