@@ -20,6 +20,7 @@ const suma = (xs: number[]) => xs.reduce((a, b) => a + b, 0)
 export function armarMensaje(
   llegada: string, salida: string, pax: number, c: Cotizacion, cuotas: number[],
   agregados: readonly CotizacionAgregado[] = [],
+  aviso: string | null = null,
 ): string {
   const l: string[] = [
     '¡Hola! Te paso la cotización del *Hotel Dion* 😊',
@@ -82,6 +83,8 @@ export function armarMensaje(
     const op = cuotas.map(n => `${n} cuotas de ${money(Math.round((c.total + listaAgregados) / n))}`).join(' o ')
     l.push(`💳 Sin interés con Banco Provincia: ${op}`)
   }
+  // Sin promo y estadía corta en fechas con promo por noches: "sumá una noche y…".
+  if (!p && aviso) l.push('', aviso)
   if (c.minNoches > 1) l.push('', `ℹ️ Para esas fechas la estadía mínima es de ${c.minNoches} noches.`)
   if (sr) {
     l.push(
@@ -101,9 +104,9 @@ export function armarMensaje(
 
 export default function CotizacionMensaje(props: {
   llegada: string; salida: string; pax: number; cotizacion: Cotizacion; cuotas: number[]
-  agregados?: readonly CotizacionAgregado[]
+  agregados?: readonly CotizacionAgregado[]; aviso?: string | null
 }) {
-  const texto = armarMensaje(props.llegada, props.salida, props.pax, props.cotizacion, props.cuotas, props.agregados)
+  const texto = armarMensaje(props.llegada, props.salida, props.pax, props.cotizacion, props.cuotas, props.agregados, props.aviso)
   const [copiado, setCopiado] = useState(false)
 
   async function copiar() {
