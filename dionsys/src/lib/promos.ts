@@ -41,6 +41,12 @@ interface PromoBase {
 export interface PromoNoches extends PromoBase {
   tipo: 'noches'
   ultima: 'mitad' | 'gratis'
+  /**
+   * Opcional: aviso para el huésped que cotiza MENOS noches que el mínimo
+   * (clave = noches cotizadas, p. ej. "2": "si sumás una noche más…"). Solo
+   * es texto: no cambia ningún precio. Se edita en la nube ('dionsys_promos').
+   */
+  avisos?: Record<string, string>
 }
 
 /** % sobre las noches del rango si se cotiza con X días o más de anticipación. */
@@ -173,6 +179,23 @@ export function leerPromosGuardadas(): Promo[] | null {
 export function promosVigentes(guardadas: Promo[] | null, anticipadaVieja: PromoAnticipada | null): Promo[] {
   if (guardadas) return guardadas
   return anticipadaVieja ? [...PROMOS_INICIALES, desdeAnticipadaVieja(anticipadaVieja)] : [...PROMOS_INICIALES]
+}
+
+/**
+ * El aviso de una promo por noches para una estadía que todavía no llega a su
+ * mínimo (la llegada tiene que estar en el rango de la promo); null si no hay.
+ * Si hay más de una, la de mínimo de noches más chico. Nunca más de uno.
+ */
+export function avisoPorNoches(promos: readonly Promo[], llegada: string, noches: number): string | null {
+  let mejor: { min: number; texto: string } | null = null
+  for (const p of promos) {
+    if (p.tipo !== 'noches' || !p.activa || noches >= p.minNoches) continue
+    if (llegada < p.desde || llegada > p.hasta) continue
+    const texto = p.avisos?.[String(noches)]
+    if (typeof texto !== 'string' || !texto.trim()) continue
+    if (!mejor || p.minNoches < mejor.min) mejor = { min: p.minNoches, texto: texto.trim() }
+  }
+  return mejor?.texto ?? null
 }
 
 // ── Cálculo ─────────────────────────────────────────────────────────────────

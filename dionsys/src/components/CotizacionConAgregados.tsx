@@ -2,7 +2,7 @@ import { useCallback, useMemo, useState } from 'react'
 import type { TarifarioPublico } from '../lib/landing'
 import type { Cotizacion } from '../lib/tarifaDiaria'
 import type { TarifaEspecial } from '../lib/tarifasEspeciales'
-import type { Promo } from '../lib/promos'
+import { avisoPorNoches, type Promo } from '../lib/promos'
 import { useCloudSync } from '../lib/cloudStore'
 import { KEY_AGREGADOS, cotizarAgregados, leerAgregados, seOfrece, validarAgregados, type Agregado } from '../lib/agregados'
 import CotizacionMensaje from './CotizacionMensaje'
@@ -33,6 +33,8 @@ export default function CotizacionConAgregados(props: {
     () => cotizarAgregados(ofrecidos.filter(a => elegidos.has(a.id)), { llegada, salida, pax, tarifario, especiales, promos, hoy, cotizacion }),
     [ofrecidos, elegidos, llegada, salida, pax, tarifario, especiales, promos, hoy, cotizacion],
   )
+
+  const aviso = useMemo(() => avisoPorNoches(promos, llegada, cotizacion.noches), [promos, llegada, cotizacion.noches])
 
   const alternar = (id: string) => setElegidos(prev => {
     const n = new Set(prev)
@@ -70,7 +72,7 @@ export default function CotizacionConAgregados(props: {
           )}
         </div>
       )}
-      <CotizacionMensaje llegada={llegada} salida={salida} pax={pax} cotizacion={cotizacion} cuotas={tarifario.config.cuotas ?? []} agregados={cotizados} />
+      <CotizacionMensaje llegada={llegada} salida={salida} pax={pax} cotizacion={cotizacion} cuotas={tarifario.config.cuotas ?? []} agregados={cotizados} aviso={aviso} />
     </>
   )
 }

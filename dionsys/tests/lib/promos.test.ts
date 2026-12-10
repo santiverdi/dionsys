@@ -4,7 +4,7 @@ import { armarMensaje } from '../../src/components/CotizacionMensaje'
 import type { TarifarioPublico } from '../../src/lib/landing'
 import { especialesConAjustes, type AjustesTarifa } from '../../src/lib/tarifasEspeciales'
 import {
-  PROMOS_INICIALES, desdeAnticipadaVieja, errorDePromo, promosVigentes, validarPromos,
+  PROMOS_INICIALES, avisoPorNoches, desdeAnticipadaVieja, errorDePromo, promosVigentes, validarPromos,
   type Promo, type PromoAnticipadaConfig, type PromoUltimoMomento,
 } from '../../src/lib/promos'
 import { peorDescuento } from '../../src/lib/proteccionesTarifa'
@@ -188,5 +188,60 @@ describe('protecciones: el descuento combinado mira el último momento', () => {
     const con = peorDescuento(['2026-12-15'], t, esp, [], null, [fuerte])
     expect(sin!.descuento).toBeCloseTo(0.1)   // solo el 10% en efectivo
     expect(con!.descuento).toBeCloseTo(0.4)
+  })
+})
+
+describe('avisos de promo por noches (estadía corta)', () => {
+  const AVISOS = {
+    '1': '🎁 Estas fechas tienen promo 3x2: si sumás una noche más, te regalamos una tercera. Te quedás 3 noches y pagás 2.',
+    '2': '🎁 Estas fechas tienen promo 3x2: si sumás una noche más (3 en total), esa noche no la pagás. Te quedás 3 y pagás 2.',
+  }
+  const tramo = (id: string, desde: string, hasta: string, maxNoches: number): Promo => ({
+    id, tipo: 'noches', nombre: '3x2 diciembre', activa: true, desde, hasta, minNoches: 3, maxNoches,
+    seSuma: false, ultima: 'gratis', texto: 'Tenés la promo 3x2 (hasta el 22/12): la última noche te la regalamos',
+    avisos: AVISOS,
+  })
+  // Igual que producción el 10/12: la mitad de siempre + el 3x2 en 4 tramos.
+  const PROMOS: Promo[] = [
+    PROMOS_INICIALES[0],
+    tramo('3x2-dic', '2026-12-10', '2026-12-14', 9),
+    tramo('3x2-dic-b', '2026-12-15', '2026-12-17', 6),
+    tramo('3x2-dic-c', '2026-12-18', '2026-12-19', 4),
+    tramo('3x2-dic-d', '2026-12-20', '2026-12-20', 3),
+  ]
+  const conAviso = (llegada: string, salida: string) => {
+    const c = cotizar(llegada, salida, PROMOS, '2026-12-10')
+    return armarMensaje(llegada, salida, 2, c, t.config.cuotas, [], avisoPorNoches(PROMOS, llegada, c.noches))
+  }
+
+  it('1 y 2 noches: el aviso que corresponde, una sola vez', () => {
+    expect(avisoPorNoches(PROMOS, '2026-12-12', 1)).toBe(AVISOS['1'])
+    expect(avisoPorNoches(PROMOS, '2026-12-12', 2)).toBe(AVISOS['2'])
+    const m = conAviso('2026-12-12', '2026-12-14')
+    expect(m).toContain(AVISOS['2'])
+    expect(m.split('🎁').length).toBe(2)
+  })
+
+  it('3 noches: sale la promo y no el aviso', () => {
+    expect(avisoPorNoches(PROMOS, '2026-12-12', 3)).toBeNull()
+    const m = conAviso('2026-12-12', '2026-12-15')
+    expect(m).toContain('Tenés la promo 3x2')
+    expect(m).not.toContain('Estas fechas tienen promo')
+  })
+
+  it('fuera del rango de llegadas, pausada o sin avisos: nada', () => {
+    expect(avisoPorNoches(PROMOS, '2026-12-25', 2)).toBeNull()
+    expect(avisoPorNoches(PROMOS.map(p => ({ ...p, activa: false })), '2026-12-12', 2)).toBeNull()
+    expect(avisoPorNoches(PROMOS_INICIALES, '2026-12-12', 2)).toBeNull()
+    expect(conAviso('2026-12-25', '2026-12-27')).not.toContain('Estas fechas tienen promo')
+  })
+
+  it('el 3x2 nunca regala una noche después del 22/12', () => {
+    expect(cotizar('2026-12-20', '2026-12-25', PROMOS, '2026-12-10').promo?.titulo ?? '').not.toContain('3x2')
+    expect(cotizar('2026-12-20', '2026-12-23', PROMOS, '2026-12-10').promo?.titulo).toContain('3x2')
+  })
+
+  it('validarPromos conserva los avisos', () => {
+    expect((validarPromos(PROMOS)?.[1] as { avisos?: unknown }).avisos).toEqual(AVISOS)
   })
 })
