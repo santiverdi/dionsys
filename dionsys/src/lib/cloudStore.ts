@@ -132,54 +132,129 @@ function isSyncedKey(k: unknown): k is SyncedKey {
   return typeof k === 'string' && (SYNCED_KEYS as readonly string[]).includes(k)
 }
 
+// ── Bajada incremental ──────────────────────────────────────────────────────
+// Los almacenes juntos pesan varios MB (partes y cajas crecen todos los días).
+// Por eso primero se piden solo las fechas (updated_at) y después se baja
+// únicamente lo que cambió respecto de lo que este equipo ya tiene.
+// OJO: si se edita app_state a mano por SQL hay que actualizar también
+// updated_at; si no, los equipos no se enteran del cambio.
+
+const LS_VERSIONES = 'dionsys_cloud_versiones'
+
+function versionesGuardadas(): Record<string, number> {
+  try {
+    return JSON.parse(localStorage.getItem(LS_VERSIONES) ?? '{}') ?? {}
+  } catch {
+    return {}
+  }
+}
+
+// Versión (updated_at en ms) que tiene ESTA pestaña de cada almacén. Va en
+// memoria porque otra pestaña puede actualizar localStorage sin que esta se entere.
+const versiones = new Map<string, number>()
+
+/** Anota qué versión tenemos de un almacén; null = no coincide con la nube, hay que rebajarlo. */
+function setVersion(key: string, ms: number | null) {
+  const guardadas = versionesGuardadas()
+  if (ms === null || Number.isNaN(ms)) {
+    versiones.delete(key)
+    delete guardadas[key]
+  } else {
+    versiones.set(key, ms)
+    guardadas[key] = ms
+  }
+  localStorage.setItem(LS_VERSIONES, JSON.stringify(guardadas))
+}
+
+// Ediciones locales por almacén y subidas sin terminar: una bajada que venía en
+// camino no puede pisar lo que se acaba de cargar en este equipo.
+const ediciones = new Map<string, number>()
+const porSubir = new Set<string>()
+// Subidas hechas por esta pestaña, para reconocer su eco en Realtime.
+const subidasPropias = new Set<string>()
+
+/** Guarda en este equipo un valor bajado de la nube y avisa a los Context. */
+function aplicarRemoto(key: SyncedKey, value: unknown, updatedAt: string) {
+  const json = JSON.stringify(value)
+  if (lastSeen.get(key) !== json) {
+    localStorage.setItem(key, json)
+    lastSeen.set(key, json)
+    window.dispatchEvent(new CustomEvent(SYNC_EVENT, { detail: { key, value } }))
+  }
+  setVersion(key, Date.parse(updatedAt))
+}
+
+/** Baja solo los almacenes que cambiaron. Devuelve las keys que existen en la nube (null si falló). */
+async function bajarCambios(keys: readonly SyncedKey[]): Promise<Set<string> | null> {
+  if (!supabase) return null
+  // Datos sensibles (sueldos): ni siquiera se piden salvo que haya un admin logueado.
+  const pedidas = keys.filter(k => !isAdminOnlyKey(k) || adminAccess)
+  const meta = await supabase.from(TABLE).select('key, updated_at').in('key', pedidas)
+  if (meta.error || !meta.data) return null
+  const filas = meta.data as { key: SyncedKey; updated_at: string }[]
+  const enNube = new Set<string>(filas.map(f => f.key))
+  const cambiadas = filas
+    .filter(f => !porSubir.has(f.key))
+    .filter(f => versiones.get(f.key) !== Date.parse(f.updated_at) || localStorage.getItem(f.key) === null)
+    .map(f => f.key)
+  if (cambiadas.length === 0) return enNube
+
+  const antes = new Map(cambiadas.map(k => [k, ediciones.get(k)]))
+  const { data, error } = await supabase.from(TABLE).select('key, value, updated_at').in('key', cambiadas)
+  if (error || !data) return null
+  for (const row of data as { key: SyncedKey; value: unknown; updated_at: string }[]) {
+    if (isAdminOnlyKey(row.key) && !adminAccess) continue // cerró sesión mientras bajaba
+    if (ediciones.get(row.key) !== antes.get(row.key)) continue // se editó mientras bajaba
+    // En modo consolidación no pisamos un almacén que este dispositivo ya tiene.
+    if (CONSOLIDATION_MODE && localStorage.getItem(row.key) !== null) continue
+    aplicarRemoto(row.key, row.value, row.updated_at)
+  }
+  return enNube
+}
+
+/** Espera la tarea hasta ms. Si no llegó, sigue en segundo plano y se aplica al terminar. */
+async function esperarHasta(tarea: Promise<unknown>, ms: number, nombre: string): Promise<void> {
+  const segura = tarea.catch(err => { console.warn('[cloud]', nombre, 'falló:', err) })
+  let timer: ReturnType<typeof setTimeout> | undefined
+  await Promise.race([segura, new Promise(resolve => { timer = setTimeout(resolve, ms) })])
+  clearTimeout(timer)
+}
+
 /**
- * Baja todos los almacenes desde la nube a localStorage. Se llama una vez al
- * arrancar, ANTES de montar los Context (que leen localStorage en su init).
- * Tiene timeout para no colgar la app si Supabase está lento/caído.
+ * Pone al día localStorage con la nube. Se llama una vez al arrancar, ANTES de
+ * montar los Context (que leen localStorage en su init). Si la nube tarda más de
+ * timeoutMs, la app abre con lo local y los datos entran apenas lleguen.
  */
 export async function pullAll(timeoutMs = 5000): Promise<void> {
   if (!supabase) return
-  try {
-    const query = supabase.from(TABLE).select('key, value').in('key', SYNCED_KEYS as unknown as string[])
-    const timeout = new Promise<null>(resolve => setTimeout(() => resolve(null), timeoutMs))
-    const result = await Promise.race([query, timeout])
-    if (!result || result.error || !result.data) return
-    const cloudKeys = new Set<string>()
-    for (const row of result.data as { key: string; value: unknown }[]) {
-      if (!isSyncedKey(row.key)) continue
-      // Datos sensibles (sueldos): no se bajan salvo que haya un admin logueado.
-      if (isAdminOnlyKey(row.key) && !adminAccess) continue
-      cloudKeys.add(row.key)
-      // En modo consolidación no pisamos un almacén que este dispositivo ya tiene.
-      if (CONSOLIDATION_MODE && localStorage.getItem(row.key) !== null) continue
-      const json = JSON.stringify(row.value)
-      lastSeen.set(row.key, json)
-      localStorage.setItem(row.key, json)
-    }
-    // Auto-seed: si este dispositivo tiene un almacén que la nube TODAVÍA no tiene,
-    // lo sube solo al abrir (sin botones). Así un pedido/carga hecho en un equipo
-    // se publica automáticamente. No pisa nada en la nube: solo completa lo que falta.
-    if (!CONSOLIDATION_MODE) {
-      for (const key of SYNCED_KEYS) {
-        if (cloudKeys.has(key)) continue
-        // No auto-subir datos sensibles desde un equipo sin admin logueado.
-        if (isAdminOnlyKey(key) && !adminAccess) continue
-        // Las tarifas solo las sube el dueño, con guardarTarifa().
-        if (isTarifaKey(key)) continue
-        const raw = localStorage.getItem(key)
-        if (raw === null) continue
-        try {
-          const value = JSON.parse(raw)
-          lastSeen.set(key, raw)
-          await supabase.from(TABLE).upsert(
-            { key, value, updated_at: new Date().toISOString() },
-            { onConflict: 'key' },
-          )
-        } catch { /* ignore */ }
-      }
-    }
-  } catch (err) {
-    console.warn('[cloud] pullAll falló, sigo con localStorage:', err)
+  for (const [key, ms] of Object.entries(versionesGuardadas())) versiones.set(key, ms)
+  await esperarHasta(
+    bajarCambios(SYNCED_KEYS).then(enNube => (enNube ? subirFaltantes(enNube) : undefined)),
+    timeoutMs, 'pullAll',
+  )
+}
+
+// Auto-seed: si este dispositivo tiene un almacén que la nube TODAVÍA no tiene,
+// lo sube solo al abrir (sin botones). Así un pedido/carga hecho en un equipo
+// se publica automáticamente. No pisa nada en la nube: solo completa lo que falta.
+async function subirFaltantes(enNube: Set<string>): Promise<void> {
+  if (!supabase || CONSOLIDATION_MODE) return
+  for (const key of SYNCED_KEYS) {
+    if (enNube.has(key)) continue
+    // No auto-subir datos sensibles desde un equipo sin admin logueado.
+    if (isAdminOnlyKey(key) && !adminAccess) continue
+    // Las tarifas solo las sube el dueño, con guardarTarifa().
+    if (isTarifaKey(key)) continue
+    const raw = localStorage.getItem(key)
+    if (raw === null) continue
+    try {
+      const value = JSON.parse(raw)
+      lastSeen.set(key, raw)
+      await supabase.from(TABLE).upsert(
+        { key, value, updated_at: new Date().toISOString() },
+        { onConflict: 'key' },
+      )
+    } catch { /* ignore */ }
   }
 }
 
@@ -189,17 +264,26 @@ const pushTimers = new Map<string, ReturnType<typeof setTimeout>>()
 function pushKey(key: SyncedKey, value: unknown) {
   if (!supabase) return
   lastSeen.set(key, JSON.stringify(value))
+  const edicion = (ediciones.get(key) ?? 0) + 1
+  ediciones.set(key, edicion)
+  porSubir.add(key)
+  setVersion(key, null) // hasta que la nube confirme, lo local no coincide con ella
   const prev = pushTimers.get(key)
   if (prev) clearTimeout(prev)
   pushTimers.set(
     key,
     setTimeout(() => {
       pushTimers.delete(key)
+      const ahora = new Date()
+      subidasPropias.add(key + '|' + ahora.getTime())
       supabase!
         .from(TABLE)
-        .upsert({ key, value, updated_at: new Date().toISOString() }, { onConflict: 'key' })
+        .upsert({ key, value, updated_at: ahora.toISOString() }, { onConflict: 'key' })
         .then(({ error }) => {
           if (error) console.error('[cloud] no se pudo subir', key, error.message)
+          if (ediciones.get(key) !== edicion) return // hay otra edición más nueva en camino
+          porSubir.delete(key)
+          if (!error) setVersion(key, ahora.getTime())
         })
     }, 400),
   )
@@ -230,6 +314,8 @@ export function aplicarGuardadoEnNube(key: SyncedKey, value: unknown) {
   const json = JSON.stringify(value)
   lastSeen.set(key, json)
   localStorage.setItem(key, json)
+  ediciones.set(key, (ediciones.get(key) ?? 0) + 1)
+  setVersion(key, null)
   window.dispatchEvent(new CustomEvent(SYNC_EVENT, { detail: { key, value } }))
 }
 
@@ -247,18 +333,22 @@ export function subscribeRealtime(): () => void {
       'postgres_changes',
       { event: '*', schema: 'public', table: TABLE },
       payload => {
-        const row = payload.new as { key?: string; value?: unknown } | null
+        const row = payload.new as { key?: string; value?: unknown; updated_at?: string } | null
         if (!row || !isSyncedKey(row.key)) return
         // Datos sensibles (sueldos): no aplicar cambios remotos salvo admin logueado.
         if (isAdminOnlyKey(row.key) && !adminAccess) return
         // En modo consolidación no aplicamos cambios remotos sobre almacenes que
         // este dispositivo ya tiene (se sincroniza a mano desde /sync).
         if (CONSOLIDATION_MODE && localStorage.getItem(row.key) !== null) return
-        const json = JSON.stringify(row.value)
-        if (lastSeen.get(row.key) === json) return // es el eco de nuestro propio cambio
-        lastSeen.set(row.key, json)
-        localStorage.setItem(row.key, json)
-        window.dispatchEvent(new CustomEvent(SYNC_EVENT, { detail: { key: row.key, value: row.value } }))
+        const updatedAt = row.updated_at ?? ''
+        if (subidasPropias.has(row.key + '|' + Date.parse(updatedAt))) return // eco de nuestro propio cambio
+        // Realtime recorta los registros de más de 1 MB y manda la fila SIN value
+        // (pasa con los partes): en ese caso se baja aparte.
+        if (row.value === undefined) {
+          void bajarCambios([row.key]).catch(err => console.warn('[cloud] no se pudo bajar', row.key, err))
+          return
+        }
+        aplicarRemoto(row.key, row.value, updatedAt)
       },
     )
     .subscribe()
@@ -267,9 +357,8 @@ export function subscribeRealtime(): () => void {
   }
 }
 
-// Re-baja todos los almacenes de la nube y AVISA a los Context para que
-// refresquen su estado de React (a diferencia de pullAll(), que corre antes de
-// montar React y por eso no avisa). Se usa al volver a la app (foco/visibilidad)
+// Baja lo que haya cambiado en la nube y AVISA a los Context para que
+// refresquen su estado de React. Se usa al volver a la app (foco/visibilidad)
 // para no depender solo del Realtime en vivo, que puede no llegar (Realtime no
 // habilitado en la tabla, o el dispositivo estuvo en segundo plano).
 let lastRefresh = 0
@@ -278,24 +367,7 @@ export async function refreshFromCloud(timeoutMs = 5000): Promise<void> {
   const now = Date.now()
   if (now - lastRefresh < 3000) return // throttle: foco puede dispararse seguido
   lastRefresh = now
-  try {
-    const query = supabase.from(TABLE).select('key, value').in('key', SYNCED_KEYS as unknown as string[])
-    const timeout = new Promise<null>(resolve => setTimeout(() => resolve(null), timeoutMs))
-    const result = await Promise.race([query, timeout])
-    if (!result || result.error || !result.data) return
-    for (const row of result.data as { key: string; value: unknown }[]) {
-      if (!isSyncedKey(row.key)) continue
-      // Datos sensibles (sueldos): no refrescar salvo admin logueado.
-      if (isAdminOnlyKey(row.key) && !adminAccess) continue
-      const json = JSON.stringify(row.value)
-      if (lastSeen.get(row.key) === json) continue // sin cambios respecto a lo último visto
-      lastSeen.set(row.key, json)
-      localStorage.setItem(row.key, json)
-      window.dispatchEvent(new CustomEvent(SYNC_EVENT, { detail: { key: row.key, value: row.value } }))
-    }
-  } catch (err) {
-    console.warn('[cloud] refreshFromCloud falló:', err)
-  }
+  await esperarHasta(bajarCambios(SYNCED_KEYS), timeoutMs, 'refreshFromCloud')
 }
 
 // ============================================================================
@@ -310,21 +382,7 @@ export async function refreshFromCloud(timeoutMs = 5000): Promise<void> {
  */
 export async function pullAdminOnlyKeys(timeoutMs = 5000): Promise<void> {
   if (!supabase || !adminAccess) return
-  try {
-    const query = supabase.from(TABLE).select('key, value').in('key', ADMIN_ONLY_KEYS as unknown as string[])
-    const timeout = new Promise<null>(resolve => setTimeout(() => resolve(null), timeoutMs))
-    const result = await Promise.race([query, timeout])
-    if (!result || result.error || !result.data) return
-    for (const row of result.data as { key: string; value: unknown }[]) {
-      if (!isSyncedKey(row.key) || !isAdminOnlyKey(row.key)) continue
-      const json = JSON.stringify(row.value)
-      lastSeen.set(row.key, json)
-      localStorage.setItem(row.key, json)
-      window.dispatchEvent(new CustomEvent(SYNC_EVENT, { detail: { key: row.key, value: row.value } }))
-    }
-  } catch (err) {
-    console.warn('[cloud] pullAdminOnlyKeys falló:', err)
-  }
+  await esperarHasta(bajarCambios(ADMIN_ONLY_KEYS), timeoutMs, 'pullAdminOnlyKeys')
 }
 
 /**
@@ -336,6 +394,7 @@ export function purgeAdminOnlyKeys() {
   for (const key of ADMIN_ONLY_KEYS) {
     localStorage.removeItem(key)
     lastSeen.delete(key)
+    setVersion(key, null)
   }
 }
 
@@ -397,6 +456,7 @@ export async function pushNow(key: SyncedKey): Promise<{ error: string | null }>
   const value = localValue(key)
   if (value === undefined) return { error: 'No hay nada local para subir' }
   lastSeen.set(key, JSON.stringify(value))
+  setVersion(key, null)
   const { error } = await supabase
     .from(TABLE)
     .upsert({ key, value, updated_at: new Date().toISOString() }, { onConflict: 'key' })
@@ -412,6 +472,7 @@ export async function pullNow(key: SyncedKey): Promise<{ error: string | null }>
   const json = JSON.stringify(data.value)
   lastSeen.set(key, json)
   localStorage.setItem(key, json)
+  setVersion(key, null)
   window.dispatchEvent(new CustomEvent(SYNC_EVENT, { detail: { key, value: data.value } }))
   return { error: null }
 }
